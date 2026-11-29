@@ -3,12 +3,9 @@
 #include <QDebug>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonParseError>
-
-#ifdef _WIN32
-#  include <windows.h>
-#endif
 
 // Примечание: структура GhostWireProxyStats должна совпадать по layout с
 // GhostWireProxyStats из ghostwire.h. Мы определяем её идентично.

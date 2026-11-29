@@ -28,21 +28,19 @@ int main(int argc, char* argv[]) {
     app.setQuitOnLastWindowClosed(false); // Нет окон — не выходим автоматически
 
     // ─── Проверка единственного экземпляра ──────────────────────────────────
-    // Сначала пытаемся занять сокет (атомарная операция — только один процесс
-    // может успешно вызвать listen() на одном имени). Если не удалось — значит,
-    // приложение уже запущено; отправляем команду первичному экземпляру и выходим.
+    // При повторном запуске отправляем команду первичному экземпляру.
     auto guard = std::make_unique<SingleInstanceGuard>(&app);
 
     if (!guard->isPrimaryInstance()) {
-        // Сокет занят — отправляем команду существующему экземпляру.
         if (SingleInstanceGuard::notifyPrimaryInstance(COMMAND_SHOW_MENU)) {
             qDebug() << "main: приложение уже запущено, отправили команду show_menu, завершаем";
             return 0;
         }
 
-        // Уведомление не доставлено — первичный экземпляр может быть зависшим.
-        // Пытаемся повторно занять сокет.
+        // Повторяем попытку, если прежний экземпляр завершился.
+#ifndef Q_OS_WIN
         QLocalServer::removeServer(QLatin1String(SINGLE_INSTANCE_SOCKET_NAME));
+#endif
         guard = std::make_unique<SingleInstanceGuard>(&app);
 
         if (!guard->isPrimaryInstance()) {

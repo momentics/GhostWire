@@ -1,14 +1,31 @@
 #include "SingleInstanceGuard.h"
-#include <QCoreApplication>
 #include <QByteArray>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 SingleInstanceGuard::SingleInstanceGuard(QObject* parent)
     : QObject(parent)
 {
+#ifdef Q_OS_WIN
+    // QLocalServer permits multiple listeners on the same Windows pipe name.
+    const QString mutexName = QStringLiteral("Local\\") + QLatin1String(SINGLE_INSTANCE_SOCKET_NAME);
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, reinterpret_cast<LPCWSTR>(mutexName.utf16()));
+    const DWORD error = GetLastError();
+    if (!mutex) {
+        qWarning() << "SingleInstanceGuard: не удалось создать мьютекс:" << error;
+        return;
+    }
+    if (error == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        return;
+    }
+    m_instanceMutex = mutex;
+#endif
+
     m_server = std::make_unique<QLocalServer>(this);
 
-    // Атомарная попытка занять сокет — только один процесс может
-    // успешно вызвать listen() на одном и том же имени сокета.
     if (m_server->listen(QLatin1String(SINGLE_INSTANCE_SOCKET_NAME))) {
         m_isPrimary = true;
         qDebug() << "SingleInstanceGuard: первичный экземпляр, сокет создан";
@@ -19,6 +36,10 @@ SingleInstanceGuard::SingleInstanceGuard(QObject* parent)
         return;
     }
 
+#ifdef Q_OS_WIN
+    CloseHandle(m_instanceMutex);
+    m_instanceMutex = nullptr;
+#else
     // Сокет занят — возможно, это stale-сокет после аварийного завершения.
     // Удаляем его и повторяем попытку.
     QLocalServer::removeServer(QLatin1String(SINGLE_INSTANCE_SOCKET_NAME));
@@ -31,6 +52,7 @@ SingleInstanceGuard::SingleInstanceGuard(QObject* parent)
                 this, &SingleInstanceGuard::onNewConnection);
         return;
     }
+#endif
 
     // Сокет занят другим процессом — этот экземпляр вторичный.
     qWarning() << "SingleInstanceGuard: вторичный экземпляр, сокет занят —"
@@ -38,11 +60,15 @@ SingleInstanceGuard::SingleInstanceGuard(QObject* parent)
 }
 
 SingleInstanceGuard::~SingleInstanceGuard() {
-    if (m_server && m_server->isListening()) {
-        m_server->close();
-    }
-    // Удаляем сокет-файл (Linux/macOS) или именованный канал (Windows)
+    if (!m_isPrimary)
+        return;
+
+    m_server->close();
+#ifdef Q_OS_WIN
+    CloseHandle(m_instanceMutex);
+#else
     QLocalServer::removeServer(QLatin1String(SINGLE_INSTANCE_SOCKET_NAME));
+#endif
     qDebug() << "SingleInstanceGuard: сокет удалён";
 }
 

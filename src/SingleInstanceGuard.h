@@ -43,5 +43,8 @@ private slots:
 
 private:
     std::unique_ptr<QLocalServer> m_server;
+#ifdef Q_OS_WIN
+    Qt::HANDLE m_instanceMutex = nullptr;
+#endif
     bool m_isPrimary = false;
 };

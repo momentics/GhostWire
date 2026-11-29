@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(GhostWireDesktop VERSION 1.0.18 LANGUAGES CXX)
+project(GhostWireDesktop VERSION 1.0.19 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,8 +49,19 @@ if(LRELEASE_EXECUTABLE)
 endif()
 
 # Qt
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network)
+if(WIN32)
+    # The Windows package targets Windows 7 SP1 x64. Keep Qt and its CRT
+    # on the toolchain used by the Windows build of Qt 5.15.2.
+    if(NOT MSVC OR NOT MSVC_TOOLSET_VERSION EQUAL 142 OR
+       NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        message(FATAL_ERROR "Windows requires MSVC v142 (x64). Configure with -A x64 -T v142.")
+    endif()
+    find_package(Qt5 5.15.2 EXACT REQUIRED COMPONENTS Core Gui Widgets Network)
+    set(QT_VERSION_MAJOR 5)
+else()
+    find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets Network)
+endif()
 
 # GhostWire library
 set(GHOSTWIRE_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/libs/ghostwire")
@@ -58,13 +69,7 @@ set(GHOSTWIRE_INCLUDE_DIR "${GHOSTWIRE_LIB_DIR}/include")
 
 if(WIN32)
     set(GHOSTWIRE_LIB "${GHOSTWIRE_LIB_DIR}/ghostwire.dll")
-    set(GHOSTWIRE_IMPLIB "${GHOSTWIRE_LIB_DIR}/ghostwire.lib")
-    if(EXISTS "${GHOSTWIRE_IMPLIB}")
-        set(GHOSTWIRE_LINK_LIB "${GHOSTWIRE_IMPLIB}")
-    else()
-        # No import lib — use LoadLibrary at runtime
-        set(GHOSTWIRE_LINK_LIB "")
-    endif()
+    # GhostWire.cpp resolves the C API through QLibrary.
 elseif(APPLE)
     set(GHOSTWIRE_LIB "${GHOSTWIRE_LIB_DIR}/libghostwire.dylib")
     set(GHOSTWIRE_LINK_LIB "${GHOSTWIRE_LIB}")
@@ -203,17 +208,15 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 if(WIN32)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         PLATFORM_WINDOWS
-        _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING
+        WINVER=0x0601
+        _WIN32_WINNT=0x0601
     )
-    # Отключаем встроенный манифест линковщика — мы встраиваем свой через app.rc
-    set_target_properties(${PROJECT_NAME} PROPERTIES
-        LINK_FLAGS "/MANIFEST:NO"
+    # app.rc embeds the manifest.
+    target_link_options(${PROJECT_NAME} PRIVATE
+        /MANIFEST:NO
+        /SUBSYSTEM:WINDOWS,6.01
     )
-    if(MSVC)
-        target_compile_options(${PROJECT_NAME} PRIVATE /W4)
-    else()
-        target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
-    endif()
+    target_compile_options(${PROJECT_NAME} PRIVATE /W4)
 elseif(APPLE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         PLATFORM_MACOS
@@ -258,17 +261,22 @@ endif()
 
 # Post-build: copy ghostwire library and OpenSSL DLLs next to executable
 if(WIN32)
+    # The runtime-loaded DLL can change without the executable being relinked.
+    set(_copy_ghostwire_script "${CMAKE_CURRENT_BINARY_DIR}/copy-ghostwire-$<CONFIG>.cmake")
+    file(GENERATE OUTPUT "${_copy_ghostwire_script}"
+        CONTENT "configure_file(\"${GHOSTWIRE_LIB}\" \"$<TARGET_FILE_DIR:${PROJECT_NAME}>/ghostwire.dll\" COPYONLY)\n"
+    )
+    add_custom_target(copy_ghostwire_dll
+        COMMAND ${CMAKE_COMMAND} -P "${_copy_ghostwire_script}"
+        COMMENT "Copying ghostwire.dll to output"
+        VERBATIM
+    )
+    add_dependencies(${PROJECT_NAME} copy_ghostwire_dll)
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${GHOSTWIRE_LIB}"
-            $<TARGET_FILE_DIR:${PROJECT_NAME}>
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${OPENSSL_DIR}/libcrypto-1_1-x64.dll"
-            $<TARGET_FILE_DIR:${PROJECT_NAME}>
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${OPENSSL_DIR}/libssl-1_1-x64.dll"
-            $<TARGET_FILE_DIR:${PROJECT_NAME}>
-        COMMENT "Copying ghostwire.dll and OpenSSL DLLs to output"
+            ${OPENSSL_DLLS} "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+        COMMENT "Copying OpenSSL DLLs to output"
+        VERBATIM
     )
 elseif(APPLE)
     # Copy into .app bundle Contents/MacOS/
@@ -300,19 +308,21 @@ if(WIN32)
     # Use windeployqt to collect Qt runtime DLLs
     get_target_property(_qmake_executable Qt${QT_VERSION_MAJOR}::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-    find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
+    find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}" NO_DEFAULT_PATH)
 
-    if(WINDEPLOYQT_EXECUTABLE)
-        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-            COMMAND "${WINDEPLOYQT_EXECUTABLE}"
-                --no-compiler-runtime
-                --no-system-d3d-compiler
-                --no-opengl-sw
-                --dir $<TARGET_FILE_DIR:${PROJECT_NAME}>
-                $<TARGET_FILE:${PROJECT_NAME}>
-            COMMENT "Running windeployqt..."
-        )
+    if(NOT WINDEPLOYQT_EXECUTABLE)
+        message(FATAL_ERROR "windeployqt not found in ${_qt_bin_dir}")
     endif()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND "${WINDEPLOYQT_EXECUTABLE}"
+            --no-compiler-runtime
+            --no-system-d3d-compiler
+            --no-opengl-sw
+            --dir $<TARGET_FILE_DIR:${PROJECT_NAME}>
+            $<TARGET_FILE:${PROJECT_NAME}>
+        COMMENT "Running windeployqt..."
+        VERBATIM
+    )
 elseif(UNIX AND NOT APPLE)
     # Qt libraries are bundled via install() rules during CPack
 elseif(APPLE)
@@ -352,25 +362,34 @@ if(WIN32)
     # 2. GhostWire Library
     install(FILES "${GHOSTWIRE_LIB}" DESTINATION "." COMPONENT Runtime)
 
-    get_filename_component(_VCR_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    # Use redistributable files for the selected v142 toolset and deploy UCRT
+    # beside the exe so Windows 7 SP1 can also run without a machine-wide CRT.
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+    set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
+    include(InstallRequiredSystemLibraries)
+    foreach(_dll IN ITEMS msvcp140.dll vcruntime140.dll vcruntime140_1.dll
+                         ucrtbase.dll api-ms-win-crt-runtime-l1-1-0.dll)
+        if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS MATCHES "/${_dll}(;|$)")
+            message(FATAL_ERROR "Missing redistributable ${_dll}. Install the v142 CRT and the Windows SDK UCRT.")
+        endif()
+    endforeach()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} $<TARGET_FILE_DIR:${PROJECT_NAME}>
+        COMMENT "Copying the Visual C++ runtime to the output directory"
+        VERBATIM
+    )
+    install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION "." COMPONENT Runtime)
 
     # Post-build: Prepare the package directory
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_PKG_DIR}"
         # Deploy Qt
         COMMAND "${WINDEPLOYQT_EXECUTABLE}" --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --dir "${_PKG_DIR}" $<TARGET_FILE:${PROJECT_NAME}>
-        # Deploy CRT
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_VCR_BIN_DIR}/msvcp140.dll" "${_PKG_DIR}/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_VCR_BIN_DIR}/msvcp140_1.dll" "${_PKG_DIR}/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_VCR_BIN_DIR}/msvcp140_2.dll" "${_PKG_DIR}/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_VCR_BIN_DIR}/vcruntime140.dll" "${_PKG_DIR}/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_VCR_BIN_DIR}/vcruntime140_1.dll" "${_PKG_DIR}/"
-        # Deploy OpenSSL
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENSSL_DIR}/libcrypto-1_1-x64.dll" "${_PKG_DIR}/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OPENSSL_DIR}/libssl-1_1-x64.dll" "${_PKG_DIR}/"
         # Манифест
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/app.manifest" "${_PKG_DIR}/"
-        COMMENT "Deploying dependencies to package directory"
+        COMMENT "Deploying Qt to the package directory"
+        VERBATIM
     )
 
     # Для MSI: всё что не exe, dll, manifest
@@ -383,8 +402,7 @@ if(WIN32)
     )
 
     # OpenSSL DLLs (для MSI)
-    install(FILES "${OPENSSL_DIR}/libcrypto-1_1-x64.dll" DESTINATION "." COMPONENT Runtime)
-    install(FILES "${OPENSSL_DIR}/libssl-1_1-x64.dll" DESTINATION "." COMPONENT Runtime)
+    install(FILES ${OPENSSL_DLLS} DESTINATION "." COMPONENT Runtime)
 
     # Library License (для MSI)
     install(FILES "${GHOSTWIRE_LIB_DIR}/LICENSE" DESTINATION "." COMPONENT Runtime RENAME "GHOSTWIRE_LIBRARY_LICENSE.txt")

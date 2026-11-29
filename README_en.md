@@ -10,6 +10,8 @@
 
 ## Quick Start
 
+On Windows, install the MSI or extract the entire ZIP. The minimum version is Windows 7 SP1 x64. Both packages include the Visual C++ runtime and Universal CRT.
+
 1. Launch **GhostWire Desktop**.
 2. Open **Telegram Desktop**.
 3. Click **Connect Telegram** in the app menu.

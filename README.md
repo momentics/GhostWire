@@ -10,6 +10,8 @@
 
 ## Быстрый старт
 
+На Windows используйте MSI или распакуйте ZIP целиком. Минимальная версия — Windows 7 SP1 x64. Библиотеки Visual C++ и Universal CRT входят в оба пакета.
+
 1. Запустите **GhostWire Desktop**.
 2. Откройте **Telegram Desktop**.
 3. Нажмите **Подключить Telegram** в меню приложения.

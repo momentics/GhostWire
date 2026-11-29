@@ -1,41 +1,45 @@
 ﻿<#
 .SYNOPSIS
-    Скачивает и устанавливает библиотеку GhostWire из официального релиза.
+    Скачивает и устанавливает библиотеку GhostWire на Linux и macOS.
 .DESCRIPTION
-    Загружает бинарные файлы и заголовки GhostWire из GitHub Releases,
+    Загружает бинарные файлы GhostWire из GitHub Releases,
     проверяет контрольные суммы и распаковывает в libs/ghostwire/.
+    Для Windows используется совместимая DLL из репозитория Desktop.
 .PARAMETER Version
-    Версия GhostWire для установки (по умолчанию 1.0.0).
+    Версия GhostWire для установки на Linux и macOS (по умолчанию 1.0.12).
 .EXAMPLE
     .\scripts\install-ghostwire.ps1
     .\scripts\install-ghostwire.ps1 -Version "1.0.0"
 #>
 
 param(
-    [string]$Version = "1.0.11"
+    [string]$Version = "1.0.12"
 )
 
 $ErrorActionPreference = "Stop"
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $installDir = Join-Path $repoRoot (Join-Path "libs" "ghostwire")
 $releaseBase = "https://github.com/momentics/GhostWire.dist/releases/download/$Version"
 
 # Определяем платформу и архитекту
-$os = $PSVersionTable.OS
 if ($IsWindows -or ($PSVersionTable.PSVersion.Major -le 5)) {
-    $platform = "windows"
-    $arch = "x86_64"
-    $binAsset = "ghostwire-${Version}-${platform}-${arch}.zip"
+    if (-not (Test-Path (Join-Path $installDir "ghostwire.dll") -PathType Leaf)) {
+        throw "Bundled Windows DLL is missing. Restore libs/ghostwire/ghostwire.dll from this repository."
+    }
+    Write-Host "Using the bundled Windows 7 SP1 x64 library."
+    return
 } elseif ($IsMacOS) {
     $platform = "macos"
     $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
     if ($arch -eq "arm64") { $arch = "aarch64" }
     $binAsset = "ghostwire-${Version}-${platform}-${arch}.tar.gz"
+    $libraryName = "libghostwire.dylib"
 } elseif ($IsLinux) {
     $platform = "linux"
     $arch = "x86_64"
     $binAsset = "ghostwire-${Version}-${platform}-${arch}.tar.gz"
+    $libraryName = "libghostwire.so"
 } else {
     Write-Error "Неподдерживаемая платформа"
     exit 1
@@ -59,24 +63,16 @@ function Verify-Checksum {
     return $true
 }
 
+$tempDir = New-Item -ItemType Directory -Path (
+    Join-Path ([System.IO.Path]::GetTempPath()) ("ghostwire-install-" + [guid]::NewGuid())
+)
+
 try {
     Write-Host "Установка GhostWire v$Version..."
 
-    # Создаем директорию
-    if (Test-Path $installDir) {
-        Remove-Item $installDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-
-    $tempDir = Join-Path $env:TEMP "ghostwire-install"
-    if (Test-Path $tempDir) {
-        Remove-Item $tempDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-
     # Скачиваем контрольные суммы
     Write-Host "`n[1/4] Загрузка контрольных сумм..."
-    $shaFile = Join-Path $tempDir $shaAsset
+    $shaFile = Join-Path $tempDir.FullName $shaAsset
     Download-File -Url "$releaseBase/$shaAsset" -OutFile $shaFile
 
     # Загружаем хеши в таблицу
@@ -91,7 +87,7 @@ try {
 
     # Скачиваем бинарники
     Write-Host "`n[2/3] Загрузка бинарных файлов ($platform-$arch)..."
-    $binFile = Join-Path $tempDir $binAsset
+    $binFile = Join-Path $tempDir.FullName $binAsset
     Download-File -Url "$releaseBase/$binAsset" -OutFile $binFile
 
     # Верификация
@@ -113,24 +109,20 @@ try {
     # Распаковка
     Write-Host "`nРаспаковка файлов..."
 
-    if ($binAsset.EndsWith(".zip")) {
-        Expand-Archive -Path $binFile -DestinationPath $installDir -Force
-    } else {
-        # tar.gz для Linux/macOS
-        tar -xzf $binFile -C $installDir
+    tar -xzf $binFile -C $tempDir.FullName
+    if ($LASTEXITCODE -ne 0) {
+        throw "Не удалось распаковать $binAsset"
     }
-
-    # Очистка
-    Remove-Item $tempDir -Recurse -Force
-
+    $library = Get-ChildItem -LiteralPath $tempDir.FullName -Recurse -File -Filter $libraryName |
+        Select-Object -First 1
+    if (-not $library) {
+        throw "$libraryName отсутствует в $binAsset"
+    }
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    Copy-Item -LiteralPath $library.FullName -Destination (Join-Path $installDir $libraryName) -Force
     Write-Host "`nGhostWire v$Version успешно установлен в: $installDir"
-    Write-Host "Структура:"
-    Get-ChildItem $installDir -Recurse | ForEach-Object {
-        $rel = $_.FullName.Replace($installDir, "").TrimStart('\')
-        Write-Host "  $rel"
+} finally {
+    if ($tempDir.Parent.FullName -eq (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName) {
+        Remove-Item -LiteralPath $tempDir.FullName -Recurse -Force
     }
-
-} catch {
-    Write-Error "Ошибка при установке GhostWire: $_"
-    exit 1
 }
