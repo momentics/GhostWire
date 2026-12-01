@@ -66,7 +66,7 @@ int main(int argc, char* argv[]) {
     QStringList qtTransPaths;
     qtTransPaths << app.applicationDirPath() + "/translations/" + qtTransName;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    qtTransPaths << QLibraryInfo::path(QLibraryInfo::Path::Translations) + "/" + qtTransName;
+    qtTransPaths << QLibraryInfo::path(QLibraryInfo::TranslationsPath) + "/" + qtTransName;
 #else
     qtTransPaths << QLibraryInfo::location(QLibraryInfo::TranslationsPath) + "/" + qtTransName;
 #endif
